@@ -22,4 +22,8 @@ const char* PRINTER_URI = "";
 
 const char* WORKER_ROOT_CA = R"";
 
+WebSocketsClient webSocket;
 
+struct PrintJob{
+  uint16_t Job_Id;
+}
