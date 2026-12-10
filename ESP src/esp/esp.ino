@@ -127,8 +127,25 @@ static bool readIppResponse(WifiClient& sock,int& httpStatusOut,uint16_t& ippSta
   if (!sock.available()) {
     return false;
   }
-  
+  String statusLine = sock.readStringUntil('\n');
+  int sp = statusLine.indexOf(' ');
+  if (sp > 0) {
+    httpStatusOut = statusLine.substring(sp + 1).toInt();
+  }
+  while (sock.connected() && (millis()-start < 15000)) {
+    String line = sock.readStringUntil('\n');
+    if(line == "\r" || line.length() == 0) {
+      break;
+    }
+  }
+  uint8_t hdr[4];
+  if (sock.readBytes(hdr,4) < 4) {
+    return false;
+  }
+  ippStatusOut = ((uint16_t)hdr[2] << 8) | hdr[3];
+  return true;
 }
+
 
 
 
