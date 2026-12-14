@@ -145,6 +145,124 @@ static bool readIppResponse(WifiClient& sock,int& httpStatusOut,uint16_t& ippSta
   ippStatusOut = ((uint16_t)hdr[2] << 8) | hdr[3];
   return true;
 }
+static bool streamJobToPrinter(const PrintJob& job, String& errMsg, uint16_t& ippStatusOut) {
+  errMsg = "";
+  ippStatusOut = 0xFFFF;
+
+  uint8_t ippHdr[512];
+  size_t ippLen = buildIppPrintJobHeader(ippHdr, sizeof(ippHdr), ippRequestId++, job.mime);
+  if (ippLen == 0) {
+    errMsg = "ipp_header_overflow";
+    return false;
+  }
+
+  WiFiClient printer;
+  printer.setTimeout(15000);
+  if (!printer.connect(PRINTER_IP, PRINTER_PORT)) {
+    errMsg = "printer_unreachable";
+    return false;
+  }
+
+  WiFiClientSecure tlsClient;
+  tlsClient.setCACert(WORKER_ROOT_CA);
+
+  HTTPClient http;
+  String url = String("https://") + WORKER_HOST + job.path;
+  if (!http.begin(tlsClient, url)) {
+    printer.stop();
+    errMsg = "http_begin_failed";
+    return false;
+  }
+
+  http.setTimeout(15000);
+  http.addHeader("Authorization", String("Bearer ") + DEVICE_SECRET);
+  http.addHeader("X-Job-Token", job.token);
+
+  int httpCode = http.GET();
+  if (httpCode != HTTP_CODE_OK) {
+    http.end();
+    printer.stop();
+    errMsg = String("worker_http_") + httpCode;
+    return false;
+  }
+
+  int remoteLen = http.getSize();
+  uint32_t payloadBytes = (remoteLen > 0) ? (uint32_t)remoteLen : job.bytes;
+  if (payloadBytes == 0) {
+    http.end();
+    printer.stop();
+    errMsg = "empty_payload";
+    return false;
+  }
+
+  uint32_t totalIppBody = (uint32_t)ippLen + payloadBytes;
+  String httpReq =
+      "POST /ipp/print HTTP/1.1\r\n"
+      "Host: " + String(PRINTER_IP) + ":" + String(PRINTER_PORT) + "\r\n"
+      "Content-Type: application/ipp\r\n"
+      "Content-Length: " + String(totalIppBody) + "\r\n"
+      "Connection: close\r\n\r\n";
+
+  if (!writeAll(printer, (const uint8_t*)httpReq.c_str(), httpReq.length()) ||
+      !writeAll(printer, ippHdr, ippLen)) {
+    http.end();
+    printer.stop();
+    errMsg = "printer_header_write_failed";
+    return false;
+  }
+
+  Stream* stream = http.getStreamPtr();
+  uint32_t sent = 0;
+  uint32_t lastProgress = millis();
+
+  while (sent < payloadBytes) {
+    size_t avail = stream->available();
+    if (avail > 0) {
+      uint32_t remaining = payloadBytes - sent;
+      size_t toRead = avail;
+      if (toRead > sizeof(s_chunkBuf)) toRead = sizeof(s_chunkBuf);
+      if (toRead > remaining)        toRead = remaining;
+
+      size_t n = stream->readBytes(s_chunkBuf, toRead);
+      if (n == 0) {
+        errMsg = "stream_read_zero";
+        break;
+      }
+      if (!writeAll(printer, s_chunkBuf, n)) {
+        errMsg = "printer_stream_write_failed";
+        break;
+      }
+      sent += n;
+      lastProgress = millis();
+      yield();
+    } else {
+      if (!http.connected()) {
+        errMsg = "worker_stream_closed_early";
+        break;
+      }
+      if (millis() - lastProgress > 20000) {
+        errMsg = "stream_timeout";
+        break;
+      }
+      delay(1);
+    }
+  }
+  http.end();
+  if (sent != payloadBytes) {
+    printer.stop();
+    if (errMsg.isEmpty()) errMsg = "incomplete_transfer";
+    return false;
+  }
+  printer.flush();
+  int printerHttp = -1;
+  bool parsed = readIppResponse(printer, printerHttp, ippStatusOut);
+  printer.stop();
+  if (!parsed || printerHttp != 200 || ippStatusOut > 0x00FF) {
+    errMsg = "ipp_rejected_" + String(ippStatusOut, HEX);
+    return false;
+  }
+  return true;
+}
 
 
 
