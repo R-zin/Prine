@@ -6,10 +6,10 @@
 #include <ArduinoJson.h>
 
 
-RTC_DATA_ATTR bootCount = 0;
 
 
 // CONFIG
+RTC_DATA_ATTR uint32_t bootCount = 0;
 
 const char* WIFI_SSID = "";
 const char* WIFI_PASS = "";
@@ -17,31 +17,32 @@ const char* WIFI_PASS = "";
 const char* WORKER_HOST = "";
 const uint16_t WORKER_TLS_PORT = 443;
 const char* WS_PATH = "/ws";
-const char* DEVICE_TOKEN = "";
+const char* DEVICE_SECRET = "";
 
 const char* PRINTER_IP = "";
 const uint16_t PRINTER_PORT = 631;
 const char* PRINTER_URI = "";
 
-const char* WORKER_ROOT_CA = R"";
+#define SINGLE_TLS_MODE 1
+const char* WORKER_ROOT_CA = "erer";
 
 WebSocketsClient webSocket;
 static uint8_t s_chunkBuf[4096];
 
 
-WebSocketsClient webSocket;
+
 bool wsConnected = false;
 uint32_t lastAppPingMs = 0;
 uint32_t ippRequestId = 1;
 
 struct PrintJob{
   bool pending = false;
-  char id[64] = {0}
+  char id[64] = {0};
   char path[160] = {0};
   char token[96] = {0};
   char mime[48] = {0};
   uint16_t bytes = 0;
-}
+};
 PrintJob activejob;
 
 
@@ -104,9 +105,9 @@ static size_t buildIppPrintJobHeader(uint8_t* buf, size_t cap,
   return len;
 }
 
-static bool writeAll(WifiClient& sock,const uint8_t* data, size_t len, uint32_t,uint32_t timeoutMs = 15000) {
+static bool writeAll(WiFiClient& sock,const uint8_t* data, size_t len,uint32_t timeoutMs = 15000) {
   size_t sent = 0;
-  uint32_start = millis();
+  uint32_t start = millis();
   while (sent<len) {
     if (!sock.connected()) {
       return false;
@@ -126,7 +127,7 @@ static bool writeAll(WifiClient& sock,const uint8_t* data, size_t len, uint32_t,
   return true;
 } 
 
-static bool readIppResponse(WifiClient& sock,int& httpStatusOut,uint16_t& ippStatusOut) {
+static bool readIppResponse(WiFiClient& sock,int& httpStatusOut,uint16_t& ippStatusOut) {
   httpStatusOut = -1;
   ippStatusOut = 0xFFFF;
   uint32_t start = millis();
@@ -301,22 +302,7 @@ static bool sendAckOverHttps(const char* jobId, bool ok, uint16_t ippStatus, con
   return code >= 200 && code < 300;
 }
 
-static bool sendAckOverHttps(const char* jobId, bool ok, uint16_t ippStatus, const String& err) {
-  WiFiClientSecure tlsClient;
-  tlsClient.setCACert(WORKER_ROOT_CA);
 
-  HTTPClient http;
-  String url = String("https://") + WORKER_HOST + "/jobs/" + jobId + "/ack";
-  if (!http.begin(tlsClient, url)) return false;
-
-  http.setTimeout(10000);
-  http.addHeader("Authorization", String("Bearer ") + DEVICE_SECRET);
-  http.addHeader("Content-Type", "application/json");
-
-  int code = http.POST(buildAckJson(jobId, ok, ippStatus, err));
-  http.end();
-  return code >= 200 && code < 300;
-}
 
 // ---------------- WebSocket Event Handler (Non-Blocking) ----------------
 void onWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
@@ -343,18 +329,19 @@ void onWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
 
       const char* msgType = doc["type"] | "";
       if (strcmp(msgType, "JOB") == 0) {
-        if (activeJob.pending) {
-          webSocket.sendTXT(buildAckJson(doc["id"] | "", false, 0x0507, "busy"));
+        if (activejob.pending) {
+          String ack = buildAckJson(doc["id"] | "", false, 0x0507, "busy");
+          webSocket.sendTXT(ack);
           return;
         }
-        strlcpy(activeJob.id,    doc["id"]    | "", sizeof(activeJob.id));
-        strlcpy(activeJob.path,  doc["url"]   | "", sizeof(activeJob.path));
-        strlcpy(activeJob.token, doc["token"] | "", sizeof(activeJob.token));
-        strlcpy(activeJob.mime,  doc["mime"]  | "image/jpeg", sizeof(activeJob.mime));
-        activeJob.bytes   = doc["bytes"] | 0;
-        activeJob.pending = true;
+        strlcpy(activejob.id,    doc["id"]    | "", sizeof(activejob.id));
+        strlcpy(activejob.path,  doc["url"]   | "", sizeof(activejob.path));
+        strlcpy(activejob.token, doc["token"] | "", sizeof(activejob.token));
+        strlcpy(activejob.mime,  doc["mime"]  | "image/jpeg", sizeof(activejob.mime));
+        activejob.bytes   = doc["bytes"] | 0;
+        activejob.pending = true;
         Serial.printf("[JOB] Received id=%s bytes=%u mime=%s\n",
-                      activeJob.id, activeJob.bytes, activeJob.mime);
+                      activejob.id, activejob.bytes, activejob.mime);
       }
       break;
     }
@@ -381,8 +368,11 @@ void ensureWifiConnected() {
 }
 
 void setup() {
-  Serial.print("[CHIP] Version: %s", ESP.getChipModel())
+  Serial.printf("[CHIP] Version: %s", ESP.getChipModel());
   bootCount++;
+}
+void loop() {
+  delay(1000);
 }
 
 
