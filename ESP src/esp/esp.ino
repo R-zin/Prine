@@ -1,10 +1,12 @@
 #include <Arduino.h>
-#include <Wifi.h>
-#include <WifiClientSecure.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WebSocketsClient.h>
 #include <ArduinoJson.h>
 
+
+RTC_DATA_ATTR bootCount = 0;
 
 
 // CONFIG
@@ -24,6 +26,13 @@ const char* PRINTER_URI = "";
 const char* WORKER_ROOT_CA = R"";
 
 WebSocketsClient webSocket;
+static uint8_t s_chunkBuf[4096];
+
+
+WebSocketsClient webSocket;
+bool wsConnected = false;
+uint32_t lastAppPingMs = 0;
+uint32_t ippRequestId = 1;
 
 struct PrintJob{
   bool pending = false;
@@ -34,7 +43,7 @@ struct PrintJob{
   uint16_t bytes = 0;
 }
 PrintJob activejob;
-uint16_t ippRequestId = 1;
+
 
 // IPP Binary Packet Builder
 
@@ -262,6 +271,118 @@ static bool streamJobToPrinter(const PrintJob& job, String& errMsg, uint16_t& ip
     return false;
   }
   return true;
+}
+static String buildAckJson(const char* jobId, bool ok, uint16_t ippStatus, const String& err) {
+  JsonDocument doc;
+  doc["type"] = "ACK";
+  doc["jobId"] = jobId;
+  doc["ok"] = ok;
+  doc["ippStatus"] = ippStatus;
+  if (!ok) doc["error"] = err;
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+static bool sendAckOverHttps(const char* jobId, bool ok, uint16_t ippStatus, const String& err) {
+  WiFiClientSecure tlsClient;
+  tlsClient.setCACert(WORKER_ROOT_CA);
+
+  HTTPClient http;
+  String url = String("https://") + WORKER_HOST + "/jobs/" + jobId + "/ack";
+  if (!http.begin(tlsClient, url)) return false;
+
+  http.setTimeout(10000);
+  http.addHeader("Authorization", String("Bearer ") + DEVICE_SECRET);
+  http.addHeader("Content-Type", "application/json");
+
+  int code = http.POST(buildAckJson(jobId, ok, ippStatus, err));
+  http.end();
+  return code >= 200 && code < 300;
+}
+
+static bool sendAckOverHttps(const char* jobId, bool ok, uint16_t ippStatus, const String& err) {
+  WiFiClientSecure tlsClient;
+  tlsClient.setCACert(WORKER_ROOT_CA);
+
+  HTTPClient http;
+  String url = String("https://") + WORKER_HOST + "/jobs/" + jobId + "/ack";
+  if (!http.begin(tlsClient, url)) return false;
+
+  http.setTimeout(10000);
+  http.addHeader("Authorization", String("Bearer ") + DEVICE_SECRET);
+  http.addHeader("Content-Type", "application/json");
+
+  int code = http.POST(buildAckJson(jobId, ok, ippStatus, err));
+  http.end();
+  return code >= 200 && code < 300;
+}
+
+// ---------------- WebSocket Event Handler (Non-Blocking) ----------------
+void onWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
+  switch (type) {
+    case WStype_DISCONNECTED:
+      wsConnected = false;
+      Serial.println("[WSS] Disconnected");
+      break;
+
+    case WStype_CONNECTED:
+      wsConnected = true;
+      lastAppPingMs = millis();
+      Serial.printf("[WSS] Connected: %s\n", payload);
+      webSocket.sendTXT("{\"type\":\"READY\"}");
+      break;
+
+    case WStype_TEXT: {
+      if (length == 4 && memcmp(payload, "pong", 4) == 0) {
+        return; // Edge auto-response keepalive reply
+      }
+
+      JsonDocument doc;
+      if (deserializeJson(doc, payload, length)) return;
+
+      const char* msgType = doc["type"] | "";
+      if (strcmp(msgType, "JOB") == 0) {
+        if (activeJob.pending) {
+          webSocket.sendTXT(buildAckJson(doc["id"] | "", false, 0x0507, "busy"));
+          return;
+        }
+        strlcpy(activeJob.id,    doc["id"]    | "", sizeof(activeJob.id));
+        strlcpy(activeJob.path,  doc["url"]   | "", sizeof(activeJob.path));
+        strlcpy(activeJob.token, doc["token"] | "", sizeof(activeJob.token));
+        strlcpy(activeJob.mime,  doc["mime"]  | "image/jpeg", sizeof(activeJob.mime));
+        activeJob.bytes   = doc["bytes"] | 0;
+        activeJob.pending = true;
+        Serial.printf("[JOB] Received id=%s bytes=%u mime=%s\n",
+                      activeJob.id, activeJob.bytes, activeJob.mime);
+      }
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
+void ensureWifiConnected() {
+  if (WiFi.status() == WL_CONNECTED) {
+    return;
+  }
+  wsConnected = false;
+  Serial.print("[Wifi] Reconnecting");
+  WiFi.disconnect();
+  WiFi.begin(WIFI_SSID,WIFI_PASS);
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println();
+}
+
+void setup() {
+  Serial.print("[CHIP] Version: %s", ESP.getChipModel())
+  bootCount++;
 }
 
 
