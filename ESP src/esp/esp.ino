@@ -372,6 +372,8 @@ void setup() {
   bootCount++;
 }
 void loop() {
+  float temp = temperatureRead();
+  Serial.printf("temp %f \n",temp);
   delay(1000);
 }
 

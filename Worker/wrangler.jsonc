@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hp415-printer-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-04-01",
+  "r2_buckets": [
+    {
+      "binding": "PRINT_BUCKET",
+      "bucket_name": "hp415-print-jobs"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PRINTER_HUB",
+        "class_name": "PrinterHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["PrinterHub"]
+    }
+  ],
+  "vars": {
+    // Set to "true" only if `ipptool` confirms your HP 415 accepts application/pdf natively
+    "ALLOW_RAW_PDF": "false"
+  }
+}
