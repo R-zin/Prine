@@ -369,9 +369,13 @@ void ensureWifiConnected() {
 
 void setup() {
   Serial.printf("[CHIP] Version: %s", ESP.getChipModel());
+  ensureWifiConnected();
+  
   bootCount++;
 }
 void loop() {
+  float temp = temperatureRead();
+  Serial.printf("temp %f \n",temp);
   delay(1000);
 }
 
