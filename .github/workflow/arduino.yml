@@ -1,0 +1,24 @@
+name: Verify ESP32 Arduino Build
+
+on: [push, pull_request]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Compile Sketch
+        uses: arduino/compile-sketches@v1
+        with:
+          fqbn: esp32:esp32:esp32
+          platforms: |
+            - name: esp32:esp32
+              source-url: https://github.io
+          libraries: |
+            - ArduinoJson
+            - WebSockets
+          sketch-paths: |
+            - "ESP src/esp"
+

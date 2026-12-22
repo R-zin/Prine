@@ -369,6 +369,8 @@ void ensureWifiConnected() {
 
 void setup() {
   Serial.printf("[CHIP] Version: %s", ESP.getChipModel());
+  ensureWifiConnected();
+  
   bootCount++;
 }
 void loop() {
