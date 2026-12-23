@@ -368,15 +368,27 @@ void ensureWifiConnected() {
 }
 
 void setup() {
+  Serial.begin(115200);
   Serial.printf("[CHIP] Version: %s", ESP.getChipModel());
-  ensureWifiConnected();
+  WiFi.mode(WIFI_MODE_STA);
+  WiFi.begin(WIFI_SSID,WIFI_PASS);
+  while (WiFi.status() != WL_CONNECTED) {
+    Serial.print(".");
+    delay(500);
+  }
+  Serial.println("Connected IP address: %s",WiFi.localIP().toString().c_str());
+  String headers = String("Authorization: Bearer ") + DEVICE_SECRET;
+  webSocket.setExtraHeaders(headers.c_str());
+  webSocket.onEvent(onWebSocketEvent);
+  webSocket.setReconnectInterval(5000);
+  webSocket.enableHeartbeat(15000, 5000, 2);
+  webSocket.beginSslWithCA(WORKER_HOST,WORKER_TLS_PORT,WORKER,WS_PATH,WORKER_ROOT_CA);
   
   bootCount++;
 }
 void loop() {
-  float temp = temperatureRead();
-  Serial.printf("temp %f \n",temp);
-  delay(1000);
+  ensureWifiConnected();
+  webSocket.loop();
 }
 
 
